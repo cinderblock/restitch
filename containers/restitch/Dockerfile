@@ -146,7 +146,15 @@ RUN apt-get update -qq && \
         ca-certificates curl xz-utils tar jq unzip \
         libgomp1 \
         iproute2 procps && \
+    apt-get purge -y -qq "cuda-compat-$(echo "$CUDA_VERSION" | cut -d. -f1,2 | tr . -)" && \
     rm -rf /var/lib/apt/lists/*
+# cuda-compat goes because it breaks the GPU when the host driver changes. The
+# Container Toolkit decides at container *create* whether to put the compat
+# libcuda ahead of the host's, and that choice outlives restarts. Created under
+# host driver 595, restitch kept loading compat 620.70 after sentinel moved to
+# 620.73. Every cuInit then failed with CUDA_ERROR_SYSTEM_DRIVER_MISMATCH until
+# the container was recreated. The 13.x runtime runs on any >= 580 host driver
+# without it.
 
 
 # stitchd, the CUDA compositor. It is the only compositor.
