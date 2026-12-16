@@ -181,8 +181,10 @@ private:
     return 0;
   }
 
-  // Decoder used only to render a thumbnail for an audio-only input. Built on
-  // first request and kept (it is idle unless a snapshot is asked for).
+  // Decoder used only to render a thumbnail for an audio-only input. Built per
+  // request and freed after it: an NVDEC session holds its decode surfaces
+  // (tens of MB at 2560x1440) for as long as it is open, and this one decodes
+  // a single frame.
   bool open_snapshot_decoder() {
     if (dec_snap_) return true;
     const AVCodecParameters *vpar = vpar_.load();
@@ -325,12 +327,16 @@ private:
         // in the UI with no thumbnail.
         if (snapshot_wanted_.load() && (pkt->flags & AV_PKT_FLAG_KEY) &&
             open_snapshot_decoder()) {
-          if (avcodec_send_packet(dec_snap_, pkt) >= 0) {
+          // Drain after the keyframe so its frame comes out now rather than
+          // when the next packet arrives — there is no next packet.
+          if (avcodec_send_packet(dec_snap_, pkt) >= 0 &&
+              avcodec_send_packet(dec_snap_, nullptr) >= 0) {
             while (avcodec_receive_frame(dec_snap_, frame) >= 0) {
-              if (frame->format == AV_PIX_FMT_CUDA) publish(frame);
+              if (frame->format == AV_PIX_FMT_CUDA) publish_detached(frame);
               av_frame_unref(frame);
             }
           }
+          avcodec_free_context(&dec_snap_);
           snapshot_wanted_.store(false);
         }
         av_packet_unref(pkt);
@@ -350,6 +356,33 @@ private:
   void publish(AVFrame *f) {
     AVFrame *copy = av_frame_alloc();
     if (av_frame_ref(copy, f) < 0) { av_frame_free(&copy); return; }
+    store_latest(copy);
+  }
+  // Publish a copy of `f` in GPU memory of its own, so nothing of the decoder
+  // that made it (its frames pool, its NVDEC session) stays alive behind it.
+  void publish_detached(const AVFrame *f) {
+    const auto *src_fc = (const AVHWFramesContext *)f->hw_frames_ctx->data;
+    AVBufferRef *fr = av_hwframe_ctx_alloc(device_);
+    if (!fr) return;
+    auto *fc = (AVHWFramesContext *)fr->data;
+    fc->format = AV_PIX_FMT_CUDA;
+    fc->sw_format = src_fc->sw_format;
+    fc->width = f->width;
+    fc->height = f->height;
+    AVFrame *copy = av_frame_alloc();
+    int err = copy ? av_hwframe_ctx_init(fr) : AVERROR(ENOMEM);
+    if (err >= 0) err = av_hwframe_get_buffer(fr, copy, 0);
+    if (err >= 0) err = av_hwframe_transfer_data(copy, f, 0);
+    if (err >= 0) err = av_frame_copy_props(copy, f);
+    av_buffer_unref(&fr); // `copy` holds its own reference
+    if (err < 0) {
+      LOGF("%s: snapshot copy: %s", log_name().c_str(), av_err(err).c_str());
+      av_frame_free(&copy);
+      return;
+    }
+    store_latest(copy);
+  }
+  void store_latest(AVFrame *copy) {
     std::lock_guard<std::mutex> lk(mu_);
     if (latest_) av_frame_free(&latest_);
     latest_ = copy;
@@ -422,7 +455,7 @@ private:
   std::atomic<long long> reconnects_{0};
   std::atomic<long long> last_frame_ms_{0};
   std::atomic<long long> republished_{0};
-  AVCodecContext *dec_snap_ = nullptr;   // lazy, audio-only inputs only
+  AVCodecContext *dec_snap_ = nullptr;   // per snapshot, audio-only inputs only
   std::atomic<bool> snapshot_wanted_{false};
 
 public:
@@ -1086,7 +1119,7 @@ int run(const Config &cfg, const char *dest, long long max_frames,
   const bool to_null = std::strcmp(dest, "null") == 0;
   const bool to_rtsp = std::strncmp(dest, "rtsp://", 7) == 0;
   AVRational tb{1, cfg.fps}, fr{cfg.fps, 1};
-  const int QDEPTH = 6, POOL = 16;
+  const int QDEPTH = 6;
 
   // build a worker per output
   std::vector<OutputWorker *> workers;
@@ -1100,7 +1133,12 @@ int run(const Config &cfg, const char *dest, long long max_frames,
     fc->sw_format = AV_PIX_FMT_NV12;
     fc->width = ow;
     fc->height = oh;
-    fc->initial_pool_size = POOL;
+    // No preallocation. A CUDA frames pool is unbounded: it allocates a frame
+    // when none is free and keeps it for reuse, so it settles at the most
+    // frames ever in flight (the queue, what NVENC holds, the one being built,
+    // the snapshot reference). Preallocating 16 per output held 16 whatever
+    // the real need was: ~440 MB for `full` (7200x2560 NV12) alone.
+    fc->initial_pool_size = 0;
     if ((err = av_hwframe_ctx_init(frames)) < 0) {
       LOGF("hwframe_ctx_init(%s): %s", o.name.c_str(), av_err(err).c_str());
       return 1;
