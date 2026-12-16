@@ -39,8 +39,9 @@ quality and keep the rule that nothing silently falls back to the CPU.
 4. [x] Entrypoint quantizes; Dockerfile ships `whisper-quantize`; config default.
 5. [x] stitchd pool prealloc + snapshot decoder (`cd732ec`).
 6. [x] Typecheck + tests (15 pass, 20 repeat runs clean).
-7. [ ] Push to master; CI builds the image (repo is public, so CI is free). CI
-   is also the first compile of the stitchd change (no CUDA toolchain here).
+7. [x] Pushed `91a3354` to master; CI run 49725798645 passed (test +
+   build-and-push, so stitchd compiles). Image
+   `ghcr.io/cinderblock/restitch@sha256:8da68de2831862cb3992e2f177e0355f974101f5881591510e4319b24ffc8e30`.
 8. [ ] ops pin.json bump — needs Cameron's yes.
 9. [ ] After deploy: `nvidia-smi` on sentinel (read-only) for the after numbers,
    at boot, after 10 min of quiet, and with stitchd settled.
