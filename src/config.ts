@@ -213,16 +213,30 @@ const TranscriptionSchema = z.object({
     .object({
       bin: z.string().default("whisper-server"),
       address: z.string().default("127.0.0.1:9876"),
-      model: z.string().default("/var/lib/whisper-models/ggml-distil-large-v3.bin"),
+      model: z
+        .string()
+        .default("/var/lib/whisper-models/ggml-distil-large-v3-q8_0.bin")
+        .describe("The entrypoint makes this quantized copy from the official f16 model"),
       vad_model: z
         .string()
         .default("/var/lib/whisper-models/ggml-silero-v5.1.2.bin"),
+      idle_unload_seconds: z
+        .number()
+        .int()
+        .nonnegative()
+        .default(600)
+        .describe(
+          "Stop whisper-server after this many seconds with no speech to transcribe, which " +
+            "frees its GPU memory; the next segment starts it again (a few seconds' delay). " +
+            "0 keeps it loaded."
+        ),
     })
     .default({
       bin: "whisper-server",
       address: "127.0.0.1:9876",
-      model: "/var/lib/whisper-models/ggml-distil-large-v3.bin",
+      model: "/var/lib/whisper-models/ggml-distil-large-v3-q8_0.bin",
       vad_model: "/var/lib/whisper-models/ggml-silero-v5.1.2.bin",
+      idle_unload_seconds: 600,
     }),
   silence_threshold_db: z
     .number()
@@ -317,8 +331,9 @@ export const ConfigSchema = z.object({
     whisper_server: {
       bin: "whisper-server",
       address: "127.0.0.1:9876",
-      model: "/var/lib/whisper-models/ggml-distil-large-v3.bin",
+      model: "/var/lib/whisper-models/ggml-distil-large-v3-q8_0.bin",
       vad_model: "/var/lib/whisper-models/ggml-silero-v5.1.2.bin",
+      idle_unload_seconds: 600,
     },
     silence_threshold_db: -30,
     rms_window_ms: 100,

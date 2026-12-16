@@ -26,7 +26,7 @@ A single bun process supervises the whole stack:
 | mediamtx | RTSP/WebRTC/HLS server + control API |
 | ffmpeg (main) | composite + sub-stream crops |
 | ffmpeg (extra) | one per `extra_composites` entry |
-| whisper-server | CUDA speech-to-text |
+| whisper-server | CUDA speech-to-text, on demand (see below) |
 | ffmpeg (audio fusion) | N-channel amerge → max-abs mono for transcription |
 | dashboard | live status + per-stream actions |
 
@@ -65,6 +65,28 @@ After deploy, the box exposes (via `network_mode: host`):
 
 Paths come from `config.yaml`: `raw/<camera-slug>`, `full`, `full-low`,
 `the-field`, `john`, `entry`, plus any `extra_composites`.
+
+## GPU memory
+
+sentinel's GPU is shared with other workloads, so restitch holds only what it
+is using:
+
+- **whisper-server runs on demand.** It is loaded once at startup, to prove it
+  comes up on the GPU, and after that only while there is speech to
+  transcribe. After `transcription.whisper_server.idle_unload_seconds` (default
+  600) with nothing to transcribe it is stopped, which frees all of its GPU
+  memory; the next speech segment starts it again, a few seconds late. `0`
+  keeps it loaded. The dashboard's audio line shows `whisper unloaded`,
+  `loading` or `ready`.
+- **whisper never runs on the CPU.** whisper.cpp quietly falls back to the CPU
+  when it finds no GPU; restitch stops it instead and logs why.
+- **The model is quantized.** The entrypoint makes `ggml-distil-large-v3-q8_0.bin`
+  from the official f16 file with whisper.cpp's `whisper-quantize`, once, on
+  the models volume. It needs about half the memory of the f16 model, with
+  the same transcripts (`plans/reduce-gpu-vram.md` has the comparison).
+- **stitchd's frame pools grow to what is in flight** instead of
+  preallocating 16 frames per output, and the decoder that renders a thumbnail
+  for an audio-only camera is closed once the frame is out.
 
 ## When a camera is down
 

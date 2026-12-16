@@ -2,6 +2,11 @@
 # Container entrypoint: ensure whisper models are present, then exec the
 # main bun process. The models live on a named volume so we don't bake
 # the 1.5 GB distil-large-v3 file into every image push/pull.
+#
+# restitch runs a quantized copy of distil-large-v3, made here from the
+# official f16 file by whisper.cpp's own quantizer: it needs a fraction of the
+# GPU memory with no measurable loss in transcripts (plans/reduce-gpu-vram.md
+# has the comparison). The f16 file stays on the volume as its source.
 set -euo pipefail
 
 MODELS_DIR="${WHISPER_MODELS_DIR:-/var/lib/whisper-models}"
@@ -42,6 +47,34 @@ download_if_missing \
 	"${MODELS_DIR}/ggml-silero-v5.1.2.bin" \
 	"${VAD_MIN_BYTES}" \
 	"silero-v5.1.2"
+
+# Must match transcription.whisper_server.model's default in src/config.ts.
+WHISPER_QUANT=q8_0
+
+quantize_if_missing() {
+	local src="$1" dst="$2" type="$3" min_bytes="$4"
+	if [[ -f "${dst}" ]] && [[ "$(stat -c%s "${dst}")" -ge "${min_bytes}" ]]; then
+		echo "[entrypoint] ${type}: present ($(stat -c%s "${dst}") bytes)"
+		return 0
+	fi
+	echo "[entrypoint] ${type}: quantizing $(basename "${src}")"
+	whisper-quantize "${src}" "${dst}.tmp" "${type}"
+	local actual
+	actual="$(stat -c%s "${dst}.tmp")"
+	if [[ "${actual}" -lt "${min_bytes}" ]]; then
+		echo "[entrypoint] ERROR: ${type} model is ${actual} bytes, expected >= ${min_bytes}" >&2
+		rm -f "${dst}.tmp"
+		exit 1
+	fi
+	mv "${dst}.tmp" "${dst}"
+	echo "[entrypoint] ${type}: saved (${actual} bytes)"
+}
+
+quantize_if_missing \
+	"${MODELS_DIR}/ggml-distil-large-v3.bin" \
+	"${MODELS_DIR}/ggml-distil-large-v3-${WHISPER_QUANT}.bin" \
+	"${WHISPER_QUANT}" \
+	300000000
 
 echo "[entrypoint] models ready in ${MODELS_DIR}; handing off to bun"
 exec "$@"

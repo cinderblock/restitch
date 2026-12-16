@@ -730,9 +730,11 @@ async function tick() {
           : (upMin / 60).toFixed(1) + 'h')
         + ' · lag ' + lagS.toFixed(1) + 's'
         + ' · rate ' + ratioPct.toFixed(0) + '%';
+      // whisper-server runs on demand: "unloaded" is normal after a quiet spell
+      // and means it holds no GPU memory.
       audioMeta.textContent = 'threshold ' + threshold + ' dB · state ' + audioStats.state
         + ' · ' + audioStats.transitions_total + ' transitions · last segment ' + lastSegStr
-        + ' · ' + pumpStr;
+        + ' · ' + pumpStr + ' · whisper ' + (audioStats.whisper ?? '?');
       // Flag it visually once the pump is meaningfully behind, so a slow drift
       // doesn't hide in a text line nobody reads.
       audioMeta.style.color = (lagS > 5 || ratioPct < 95) ? '#f85149' : '';

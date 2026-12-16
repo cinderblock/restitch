@@ -49,7 +49,7 @@ RUN git clone --depth 1 --branch "${WHISPER_REF}" \
         -DWHISPER_BUILD_TESTS=OFF \
         -DWHISPER_BUILD_EXAMPLES=ON \
         -DWHISPER_BUILD_SERVER=ON && \
-    cmake --build build -j"$(nproc)" --config Release --target whisper-server whisper-cli
+    cmake --build build -j"$(nproc)" --config Release --target whisper-server whisper-cli whisper-quantize
 
 
 # --- builder: the libav* libraries stitchd links ---
@@ -168,9 +168,11 @@ RUN curl -fsSL https://bun.sh/install | \
     BUN_INSTALL=/usr/local bash -s "bun-v${BUN_VERSION}" && \
     bun --version
 
-# whisper-server + whisper-cli from the builder stage
-COPY --from=whisper-builder /opt/whisper.cpp/build/bin/whisper-server /usr/local/bin/whisper-server
-COPY --from=whisper-builder /opt/whisper.cpp/build/bin/whisper-cli    /usr/local/bin/whisper-cli
+# whisper-server + whisper-cli from the builder stage, and whisper-quantize,
+# which the entrypoint uses to make the model restitch runs (see there)
+COPY --from=whisper-builder /opt/whisper.cpp/build/bin/whisper-server   /usr/local/bin/whisper-server
+COPY --from=whisper-builder /opt/whisper.cpp/build/bin/whisper-cli      /usr/local/bin/whisper-cli
+COPY --from=whisper-builder /opt/whisper.cpp/build/bin/whisper-quantize /usr/local/bin/whisper-quantize
 
 # Restitch source
 WORKDIR /opt/restitch
@@ -185,8 +187,8 @@ COPY src ./src
 ENV WHISPER_MODELS_DIR=/var/lib/whisper-models
 VOLUME /var/lib/whisper-models
 
-# Config is mounted by the host (jackson owns it; see servers/sentinel
-# in the jackson repo). Read-only inside the container.
+# Config is mounted by the host (ops owns it: servers/sentinel/stacks/restitch
+# in github.com/cinderblock/ops). Read-only inside the container.
 VOLUME /etc/restitch
 
 # NVIDIA Container Toolkit reads these to mount the right driver libs:

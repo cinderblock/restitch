@@ -188,14 +188,14 @@ async function main() {
   };
   if (missing.length > 0) setTimeout(reprobe, 30_000);
 
-  // Transcription stack (whisper-server). Spawns its own supervised
-  // subprocesses into `processes`. stitchd already demuxes every camera and
-  // hands us the merged audio directly, so there is no separate audio pump.
+  // Transcription stack (whisper-server, run on demand; see transcribe.ts).
+  // stitchd already demuxes every camera and hands us the merged audio
+  // directly, so there is no separate audio pump.
   // A transcription consumer that keeps failing however often it is rebuilt
   // means this process is unwell (it was out of memory, the one time it
   // happened): exit so the container restarts clean, rather than run on with
   // transcription dead. `stop` is defined below; this only runs later.
-  const transcription = startTranscription(config, processes, pcmSink, () => stop(1));
+  const transcription = startTranscription(config, pcmSink, () => stop(1));
 
   // Watchdog: restart stitchd if an output stops producing, or if one of its
   // inputs reconnects. Catches a stuck-but-alive process the supervisor
@@ -227,6 +227,7 @@ async function main() {
     for (const p of processes) {
       p.stop();
     }
+    void transcription.stop();
     dashServer?.stop();
     process.exit(code);
   }

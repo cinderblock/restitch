@@ -23,7 +23,6 @@ import type {
   Transcription,
 } from "./config.ts";
 import { rawStreamName } from "./stitchd.ts";
-import { launchManaged, type ManagedProcess } from "./process.ts";
 
 export interface Contributor {
   camera: string;
@@ -155,20 +154,6 @@ async function transcribe(
   return (json.text ?? "").trim();
 }
 
-async function waitForServer(url: string, timeoutMs = 90_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(url, { method: "GET" });
-      if (r.status > 0) return;
-    } catch {
-      // not up yet
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`whisper-server didn't come up within ${timeoutMs}ms`);
-}
-
 function parseAddress(addr: string): { hostname?: string; port: number } {
   const colon = addr.lastIndexOf(":");
   if (colon === -1) return { port: parseInt(addr, 10) || 9001 };
@@ -177,33 +162,257 @@ function parseAddress(addr: string): { hostname?: string; port: number } {
   return host ? { hostname: host, port } : { port };
 }
 
-function startWhisperServer(t: Transcription): ManagedProcess {
+/** One running whisper-server, as OnDemandServer sees it. */
+export interface ServerInstance {
+  /** Resolves once the server answers requests with its model on the GPU;
+   *  rejects (with the process already being stopped) otherwise. */
+  ready: Promise<void>;
+  /** Resolves when the process exits, whoever ended it. */
+  exited: Promise<void>;
+  /** Stop the process; resolves once it has exited and its GPU memory is free. */
+  stop(): Promise<void>;
+}
+
+export type WhisperState = "unloaded" | "loading" | "ready";
+
+/**
+ * A server that holds GPU memory only while there is work for it.
+ *
+ * `use()` starts the server if it is not running (concurrent callers share one
+ * start) and runs the request against it. Once nothing has been in flight for
+ * `idleMs`, the server is stopped, which is what gives its VRAM back: whisper
+ * holds its model and compute buffers for as long as the process lives. A
+ * server that fails to start fails the requests waiting on it; the next
+ * request may try again after a backoff (doubling from `retryMs`, capped at
+ * ten times that), so a server that cannot start is not relaunched once per
+ * speech segment.
+ */
+export class OnDemandServer {
+  private instance: ServerInstance | null = null;
+  private starting: Promise<void> | null = null;
+  private stopping: Promise<void> = Promise.resolve();
+  private active = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private failures = 0;
+  private notBefore = 0;
+  private closed = false;
+  state: WhisperState = "unloaded";
+
+  constructor(
+    private readonly launch: () => ServerInstance,
+    private readonly opts: {
+      /** 0 keeps the server loaded once started. */
+      idleMs: number;
+      retryMs: number;
+      log: (msg: string) => void;
+      /** Called with each state change, for the dashboard. */
+      onState?: (s: WhisperState) => void;
+    }
+  ) {}
+
+  async use<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.closed) throw new Error("whisper-server is shut down");
+    this.active++;
+    this.clearIdle();
+    try {
+      await this.ensure();
+      return await fn();
+    } finally {
+      this.active--;
+      if (this.active === 0) this.armIdle();
+    }
+  }
+
+  /** Stop for good (process shutdown). */
+  async close(): Promise<void> {
+    this.closed = true;
+    this.clearIdle();
+    await this.unload();
+  }
+
+  private setState(s: WhisperState): void {
+    if (this.state === s) return;
+    this.state = s;
+    this.opts.onState?.(s);
+  }
+
+  private ensure(): Promise<void> {
+    if (this.instance && this.state === "ready") return Promise.resolve();
+    if (this.starting) return this.starting;
+    const wait = this.notBefore - Date.now();
+    if (wait > 0) {
+      return Promise.reject(
+        new Error(`whisper-server failed to start; next attempt in ${Math.ceil(wait / 1000)}s`)
+      );
+    }
+    this.starting = (async () => {
+      // A previous instance still shutting down holds the port and its VRAM.
+      await this.stopping;
+      this.setState("loading");
+      const t0 = Date.now();
+      const inst = this.launch();
+      this.instance = inst;
+      try {
+        await inst.ready;
+      } catch (err) {
+        this.instance = null;
+        this.setState("unloaded");
+        this.failures++;
+        this.notBefore = Date.now() + Math.min(this.opts.retryMs * 2 ** (this.failures - 1), this.opts.retryMs * 10);
+        throw err;
+      }
+      this.failures = 0;
+      this.setState("ready");
+      this.opts.log(`whisper-server loaded in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      // It is not supervised: if it dies, forget it and the next request starts
+      // a fresh one.
+      void inst.exited.then(() => {
+        if (this.instance !== inst) return;
+        this.instance = null;
+        this.setState("unloaded");
+        this.opts.log("whisper-server exited unexpectedly; the next segment starts it again");
+      });
+    })().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  private clearIdle(): void {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  private armIdle(): void {
+    this.clearIdle();
+    if (this.closed || this.opts.idleMs <= 0 || !this.instance) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.active > 0 || this.starting) return;
+      this.opts.log(
+        `whisper-server idle ${Math.round(this.opts.idleMs / 1000)}s; stopping it to free GPU memory`
+      );
+      void this.unload();
+    }, this.opts.idleMs);
+  }
+
+  private unload(): Promise<void> {
+    const inst = this.instance;
+    if (!inst) return this.stopping;
+    this.instance = null;
+    this.setState("unloaded");
+    this.stopping = inst.stop();
+    return this.stopping;
+  }
+}
+
+/** whisper.cpp names the backend it put the model on, at load. */
+const GPU_BACKEND_RE = /whisper_backend_init_gpu: using (CUDA\d*) backend/;
+const NO_GPU_RE = /whisper_backend_init_gpu: no GPU found/;
+const READY_TIMEOUT_MS = 90_000;
+
+/**
+ * Start one whisper-server process. It is ready when it answers HTTP (it loads
+ * the model before it listens) AND it has reported a CUDA backend. whisper.cpp
+ * built with CUDA still runs on the CPU when it finds no GPU, at a fraction of
+ * the speed, so that case is an error here, never a fallback.
+ */
+function launchWhisperServer(t: Transcription): ServerInstance {
   const { hostname, port } = parseAddress(t.whisper_server.address);
-  return launchManaged(
-    "whisper-server",
-    () => ({
-      cmd: [
-        t.whisper_server.bin,
-        "--model",
-        t.whisper_server.model,
-        "--vad",
-        "--vad-model",
-        t.whisper_server.vad_model,
-        "--host",
-        hostname ?? "127.0.0.1",
-        "--port",
-        String(port),
-        "--vad-threshold",
-        "0.4",
-      ],
-      onStderr: (line) => {
-        if (/error|fail|warning/i.test(line)) {
-          console.error(`[whisper-server] ${line}`);
+  const host = hostname ?? "127.0.0.1";
+  const url = `http://${host}:${port}`;
+  const cmd = [
+    t.whisper_server.bin,
+    "--model",
+    t.whisper_server.model,
+    "--vad",
+    "--vad-model",
+    t.whisper_server.vad_model,
+    "--host",
+    host,
+    "--port",
+    String(port),
+    "--vad-threshold",
+    "0.4",
+  ];
+  console.log(`[whisper-server] Starting: ${cmd.join(" ")}`);
+  const child = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe" });
+  const exited = child.exited.then(() => {});
+
+  let backend: string | null = null;
+  let noGpu = false;
+  void (async () => {
+    const decoder = new TextDecoder();
+    let buf = "";
+    try {
+      for await (const chunk of child.stderr) {
+        buf += decoder.decode(chunk, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop()!;
+        for (const line of lines) {
+          const m = GPU_BACKEND_RE.exec(line);
+          if (m) {
+            backend = m[1]!;
+            console.log(`[whisper-server] ${line.trim()}`);
+          } else if (NO_GPU_RE.test(line)) {
+            noGpu = true;
+            console.error(`[whisper-server] ${line.trim()}`);
+          } else if (/error|fail|warning|model size|buffer|kv .* size/i.test(line)) {
+            console.error(`[whisper-server] ${line.trim()}`);
+          }
         }
-      },
-    }),
-    { restartDelayMs: 5000 }
-  );
+      }
+    } catch {
+      // stream closed
+    }
+  })();
+
+  async function stop(): Promise<void> {
+    child.kill();
+    const sigkill = setTimeout(() => {
+      try {
+        child.kill(9);
+      } catch {
+        // already exited
+      }
+    }, 5_000);
+    await exited;
+    clearTimeout(sigkill);
+  }
+
+  const ready = (async () => {
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    let gone = false;
+    void exited.then(() => (gone = true));
+    while (Date.now() < deadline) {
+      if (gone) throw new Error(`whisper-server exited with code ${child.exitCode} while loading`);
+      if (noGpu) break;
+      try {
+        await fetch(`${url}/health`, { signal: AbortSignal.timeout(2_000) });
+        break; // any answer: the model is loaded
+      } catch {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    if (!noGpu && Date.now() >= deadline) {
+      await stop();
+      throw new Error(`whisper-server didn't come up within ${READY_TIMEOUT_MS / 1000}s`);
+    }
+    // The backend line precedes the listen, but stderr is read asynchronously.
+    await new Promise((r) => setTimeout(r, 100));
+    if (noGpu || !backend) {
+      await stop();
+      throw new Error(
+        "whisper-server did not load its model on a CUDA device " +
+          (noGpu ? "(it reported no GPU found)" : "(no CUDA backend line)") +
+          "; refusing to transcribe on the CPU"
+      );
+    }
+  })();
+  // Callers that never ask for `ready` must not see an unhandled rejection.
+  ready.catch(() => {});
+
+  return { ready, exited, stop };
 }
 
 /**
@@ -232,6 +441,8 @@ export interface LiveStats {
    *  recent window. 1.0 = keeping up; < 1.0 = falling behind right now.
    *  Distinguishes "currently degrading" from "took one hit hours ago". */
   pump_recent_ratio: number;
+  /** whisper-server holds GPU memory only while "loading" or "ready". */
+  whisper: WhisperState;
 }
 
 /**
@@ -691,25 +902,27 @@ export function superviseConsumer(
  * Set up the transcription stack as part of the main restitch process.
  *
  * - Allocates the in-process ring buffer and live stats objects.
- * - Spawns whisper-server (CUDA) as a supervised subprocess.
- * - Waits for whisper-server in the background and, once ready, spawns
- *   the audio fusion ffmpeg pump. Returns immediately so it doesn't
- *   block the rest of index.ts startup (the dashboard panel will show
- *   "waiting" until segments start landing).
- * - Caller passes a shared `processes` array; the supervisor entries
- *   land in it so a single shutdown handler stops everything cleanly.
- *
- * Returns the ring + stats so the dashboard server can read them
- * in-process (no HTTP proxy across services).
- */
 /** Somewhere for stitchd's merged PCM to land once whisper is ready. */
 export interface PcmSink {
   write: ((chunk: Uint8Array) => void) | null;
 }
 
+/**
+ * Set up the transcription stack as part of the main restitch process.
+ *
+ * - Allocates the in-process ring buffer and live stats objects.
+ * - Runs whisper-server (CUDA) on demand: loaded once at startup to prove it
+ *   works, then only while there is speech to transcribe (OnDemandServer).
+ * - Once that first load passes, attaches the PCM consumer, in the
+ *   background. Returns immediately so it doesn't block the rest of index.ts
+ *   startup (the dashboard panel will show "waiting" until segments start
+ *   landing).
+ *
+ * Returns the ring + stats so the dashboard server can read them
+ * in-process (no HTTP proxy across services), and `stop` for shutdown.
+ */
 export function startTranscription(
   config: Config,
-  processes: ManagedProcess[],
   /** stitchd supplies the merged PCM here. The sink stays null until whisper
    *  is up, so early bytes are
    *  dropped rather than queued against a server that cannot answer. */
@@ -717,7 +930,7 @@ export function startTranscription(
   /** Called when the PCM consumer keeps failing however often it is rebuilt.
    *  Expected to stop everything and exit non-zero. */
   onFatal: (err: unknown) => void
-): { ring: RingBuffer; stats: LiveStats } {
+): { ring: RingBuffer; stats: LiveStats; stop: () => Promise<void> } {
   const t = config.transcription;
   const ring = new RingBuffer(t.max_entries_per_camera);
   // Only cameras opted in to transcription. Each one is another RTSP input on
@@ -736,32 +949,43 @@ export function startTranscription(
     pump_uptime_s: 0,
     pump_lag_s: 0,
     pump_recent_ratio: 1,
+    whisper: "unloaded",
   };
 
   if (!t.enabled) {
     console.log("[transcribe] disabled in config");
-    return { ring, stats };
+    return { ring, stats, stop: async () => {} };
   }
   if (config.cameras.length === 0) {
     console.error("[transcribe] no cameras configured");
-    return { ring, stats };
+    return { ring, stats, stop: async () => {} };
   }
   if (cameras.length === 0) {
     console.log("[transcribe] no cameras have transcribe enabled — pump not started");
-    return { ring, stats };
+    return { ring, stats, stop: async () => {} };
   }
 
   const whisperUrl = `http://${t.whisper_server.address.replace(/^:/, "127.0.0.1:")}`;
+  const idleS = t.whisper_server.idle_unload_seconds;
+  const server = new OnDemandServer(() => launchWhisperServer(t), {
+    idleMs: idleS * 1000,
+    retryMs: 30_000,
+    log: (msg) => console.log(`[transcribe] ${msg}`),
+    onState: (s) => (stats.whisper = s),
+  });
 
-  console.log("[transcribe] starting whisper-server...");
-  processes.push(startWhisperServer(t));
-
-  // Don't block restitch startup on whisper warm-up — the audio pump
-  // attaches as soon as whisper is ready, in the background.
+  // Load it once at startup, so a model or GPU problem shows in the log at
+  // boot rather than at the first word. After that it idles out like any
+  // other load. The pump attaches only once this has passed: a whisper that
+  // cannot run on the GPU means no transcription, not segments failing one
+  // by one.
   void (async () => {
     try {
-      await waitForServer(whisperUrl);
-      console.log(`[transcribe] whisper-server ready at ${whisperUrl}`);
+      await server.use(async () => {});
+      console.log(
+        `[transcribe] whisper-server ready at ${whisperUrl}` +
+          (idleS > 0 ? `; it unloads after ${idleS}s with no speech` : "; kept loaded")
+      );
       const skipped = config.cameras.length - cameras.length;
       console.log(
         `[transcribe] attaching to stitchd audio` +
@@ -774,16 +998,16 @@ export function startTranscription(
           startCombinedPump(
             cameras,
             config,
-            (pcm) => transcribe(whisperUrl, pcm, t.language, t.initial_prompt),
+            (pcm) => server.use(() => transcribe(whisperUrl, pcm, t.language, t.initial_prompt)),
             ring,
             stats
           ).onPcm,
         { retryMs: 10_000, maxRestarts: 3, windowMs: 60 * 60_000, onFatal }
       );
     } catch (err) {
-      console.error("[transcribe] whisper-server never came up:", err);
+      console.error("[transcribe] whisper-server failed its startup load — transcription is off:", err);
     }
   })();
 
-  return { ring, stats };
+  return { ring, stats, stop: () => server.close() };
 }

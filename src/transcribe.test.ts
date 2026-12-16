@@ -2,11 +2,14 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { ConfigSchema } from "./config.ts";
 import {
   MonoRing,
+  OnDemandServer,
   RingBuffer,
   startCombinedPump,
   superviseConsumer,
   type LiveStats,
   type PcmSink,
+  type ServerInstance,
+  type WhisperState,
 } from "./transcribe.ts";
 
 const SR = 16000;
@@ -75,6 +78,7 @@ function makePump() {
     pump_uptime_s: 0,
     pump_lag_s: 0,
     pump_recent_ratio: 1,
+    whisper: "ready",
   };
   const ring = new RingBuffer(1000);
   const segments: Int16Array[] = [];
@@ -306,5 +310,164 @@ describe("superviseConsumer", () => {
     });
     for (let i = 0; i < 1000; i++) sink.write?.(new Uint8Array(6));
     expect(delivered).toBe(1000);
+  });
+});
+
+describe("OnDemandServer", () => {
+  const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Wait for `cond`, failing after `ms`. Fixed sleeps race the timers under
+   *  test when the machine is busy. */
+  async function until(cond: () => boolean, ms = 2_000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > deadline) throw new Error(`condition not met within ${ms}ms: ${cond}`);
+      await tick(1);
+    }
+  }
+
+  /** A fake server whose start and exit the test controls. With `manualExit`,
+   *  a stopped instance exits only when the test resolves its `exited`. */
+  function harness(opts: { idleMs?: number; retryMs?: number; manualExit?: boolean } = {}) {
+    const launched: Array<{
+      ready: PromiseWithResolvers<void>;
+      exited: PromiseWithResolvers<void>;
+      stops: number;
+    }> = [];
+    const states: WhisperState[] = [];
+    const server = new OnDemandServer(
+      (): ServerInstance => {
+        const ready = Promise.withResolvers<void>();
+        const exited = Promise.withResolvers<void>();
+        const rec = { ready, exited, stops: 0 };
+        launched.push(rec);
+        return {
+          ready: ready.promise,
+          exited: exited.promise,
+          stop: async () => {
+            rec.stops++;
+            if (!opts.manualExit) exited.resolve();
+            await exited.promise;
+          },
+        };
+      },
+      {
+        idleMs: opts.idleMs ?? 30,
+        retryMs: opts.retryMs ?? 40,
+        log: () => {},
+        onState: (s) => states.push(s),
+      }
+    );
+    /** The i-th launch, once it has happened (it waits on any previous stop). */
+    const nth = async (i: number) => {
+      await until(() => launched[i] !== undefined);
+      return launched[i]!;
+    };
+    return { server, launched, states, nth };
+  }
+
+  test("concurrent requests share one start and run once it is ready", async () => {
+    const { server, launched, states, nth } = harness();
+    const ran: number[] = [];
+    const a = server.use(async () => ran.push(1));
+    const b = server.use(async () => ran.push(2));
+    const first = await nth(0);
+    expect(ran).toEqual([]);
+    expect(server.state).toBe("loading");
+    first.ready.resolve();
+    await Promise.all([a, b]);
+    expect(launched.length).toBe(1);
+    expect(ran.sort()).toEqual([1, 2]);
+    expect(states).toEqual(["loading", "ready"]);
+    await server.close();
+  });
+
+  test("stops after idling, and the next request starts it again", async () => {
+    const { server, launched, nth } = harness({ idleMs: 30 });
+    const first = server.use(async () => {});
+    (await nth(0)).ready.resolve();
+    await first;
+    await until(() => launched[0]!.stops === 1);
+    expect(server.state).toBe("unloaded");
+
+    const second = server.use(async () => "again");
+    (await nth(1)).ready.resolve();
+    expect(await second).toBe("again");
+    expect(launched.length).toBe(2);
+    await server.close();
+  });
+
+  test("does not idle out while a request is in flight", async () => {
+    const { server, launched, nth } = harness({ idleMs: 20 });
+    const slow = Promise.withResolvers<void>();
+    const req = server.use(() => slow.promise);
+    (await nth(0)).ready.resolve();
+    await tick(100); // five idle periods
+    expect(launched[0]!.stops).toBe(0);
+    expect(server.state).toBe("ready");
+    slow.resolve();
+    await req;
+    await until(() => launched[0]!.stops === 1);
+  });
+
+  test("idleMs 0 keeps it loaded", async () => {
+    const { server, launched, nth } = harness({ idleMs: 0 });
+    const req = server.use(async () => {});
+    (await nth(0)).ready.resolve();
+    await req;
+    await tick(50);
+    expect(launched[0]!.stops).toBe(0);
+    await server.close();
+    expect(launched[0]!.stops).toBe(1);
+  });
+
+  test("a failed start fails its requests, then backs off before trying again", async () => {
+    const { server, launched, nth } = harness({ retryMs: 200 });
+    const both = Promise.allSettled([server.use(async () => {}), server.use(async () => {})]);
+    (await nth(0)).ready.reject(new Error("no CUDA backend"));
+    for (const r of await both) {
+      expect(r.status).toBe("rejected");
+      expect(String((r as PromiseRejectedResult).reason)).toContain("no CUDA backend");
+    }
+    expect(server.state).toBe("unloaded");
+
+    // Inside the backoff: refused without launching.
+    await expect(server.use(async () => {})).rejects.toThrow(/next attempt in/);
+    expect(launched.length).toBe(1);
+
+    await tick(220);
+    const c = server.use(async () => "ok");
+    (await nth(1)).ready.resolve();
+    expect(await c).toBe("ok");
+    await server.close();
+  });
+
+  test("a server that dies is started fresh by the next request", async () => {
+    const { server, launched, nth } = harness({ idleMs: 0 });
+    const a = server.use(async () => {});
+    (await nth(0)).ready.resolve();
+    await a;
+    launched[0]!.exited.resolve();
+    await until(() => server.state === "unloaded");
+    const b = server.use(async () => {});
+    (await nth(1)).ready.resolve();
+    await b;
+    expect(launched.length).toBe(2);
+    await server.close();
+  });
+
+  test("a restart waits for the idled-out instance to finish exiting", async () => {
+    const { server, launched, nth } = harness({ idleMs: 10, manualExit: true });
+    const a = server.use(async () => {});
+    (await nth(0)).ready.resolve();
+    await a;
+    await until(() => launched[0]!.stops === 1); // idled out, not yet exited
+    const b = server.use(async () => {});
+    await tick(30);
+    expect(launched.length).toBe(1); // still waiting on the old one's exit
+    launched[0]!.exited.resolve();
+    (await nth(1)).ready.resolve();
+    await b;
+    launched[1]!.exited.resolve();
+    await server.close();
   });
 });
