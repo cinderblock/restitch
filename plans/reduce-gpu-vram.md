@@ -45,8 +45,11 @@ quality and keep the rule that nothing silently falls back to the CPU.
 8. [x] ops pin.json bump (Cameron: "Yes"), ops `d632bb29`; Server Deploys run
    49737389542 succeeded, sentinel deployed 2026-12-15 10:57 PM PST (06:57Z).
 9. [x] After deploy: `nvidia-smi` on sentinel (read-only); see "On sentinel".
-10. [ ] **Current:** whisper never idles out on sentinel (see Findings). Needs
-    Cameron's pick; Open question 2.
+10. [x] whisper never idled out on sentinel (see Findings). Cameron: "stop
+    whisper running in restitch. we don't need the recording". ops `2d362ee6`
+    sets `transcription.enabled: false`; Server Deploys run 49755973175
+    succeeded. At 12:44 AM PST (08:44Z) sentinel shows no whisper-server,
+    stitchd 2047 MiB, GPU total 14,258 MiB.
 
 ## Measurements
 
@@ -139,10 +142,5 @@ The entrypoint quantized the model on first start in 6.3 s (779.8 MB file).
 
 1. Noticed, not fixed: an audio-only camera's thumbnail (`blue`, `bullet`) is
    decoded once and never refreshed, since `latest()` succeeds from then on.
-2. How to stop noise from keeping whisper loaded. Recommendation: (a) first,
-   count segments sent and empty results in `/api/transcription-stats` (small
-   restitch change) to confirm the rate; then (b) only send a segment to
-   whisper when Silero VAD finds speech in it, so noise never wakes the GPU.
-   (b) means running the VAD in restitch itself. Alternative: raise
-   `silence_threshold_db` in the ops config, which is quick but also drops quiet
-   speech.
+2. ~~How to stop noise from keeping whisper loaded~~: moot, transcription
+   is off on sentinel.
