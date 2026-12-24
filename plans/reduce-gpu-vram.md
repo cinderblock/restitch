@@ -1,12 +1,12 @@
-# Reduce restitch's GPU memory on sentinel
+# Reduce restitch's GPU memory on the GPU host
 
 ## Goal
 
-Free VRAM on sentinel's RTX 4090 for a Qwen4-35B-A3B LLM (ops plan:
-`ops/plans/sentinel-qwen4-llm.md`, "Who holds the VRAM"). Keep transcription
+Free VRAM on the GPU host's RTX 4090 for a Qwen4-35B-A3B LLM (ops plan:
+the LLM plan in ops, "Who holds the VRAM"). Keep transcription
 quality and keep the rule that nothing silently falls back to the CPU.
 
-## Baseline (sentinel `nvidia-smi`, 2026-12-15, from the ops thread)
+## Baseline (the GPU host `nvidia-smi`, 2026-12-15, from the ops thread)
 
 - `stitchd`: 3.1 GiB
 - `whisper-server` (distil-large-v3 f16 + silero VAD): 2.1 GiB, always, idle or not
@@ -34,7 +34,7 @@ quality and keep the rule that nothing silently falls back to the CPU.
 1. [x] Read the code: whisper always loaded; stitchd preallocates `POOL = 16`
    NV12 frames per output (6 outputs).
 2. [x] On-demand whisper-server + GPU check + dashboard state (transcribe.ts).
-3. [x] Quality check of f16 vs q8_0 vs q5_0 on CPU here (noook has no NVIDIA
+3. [x] Quality check of f16 vs q8_0 vs q5_0 on CPU here (the development machine has no NVIDIA
    GPU; the text does not depend on the backend).
 4. [x] Entrypoint quantizes; Dockerfile ships `whisper-quantize`; config default.
 5. [x] stitchd pool prealloc + snapshot decoder (`cd732ec`).
@@ -43,12 +43,12 @@ quality and keep the rule that nothing silently falls back to the CPU.
    build-and-push, so stitchd compiles). Image
    `ghcr.io/cinderblock/restitch@sha256:8da68de2831862cb3992e2f177e0355f974101f5881591510e4319b24ffc8e30`.
 8. [x] ops pin.json bump (Cameron: "Yes"), ops `d632bb29`; Server Deploys run
-   49737389542 succeeded, sentinel deployed 2026-12-15 10:57 PM PST (06:57Z).
-9. [x] After deploy: `nvidia-smi` on sentinel (read-only); see "On sentinel".
-10. [x] whisper never idled out on sentinel (see Findings). Cameron: "stop
+   49737389542 succeeded, the GPU host deployed 2026-12-15 10:57 PM PST (06:57Z).
+9. [x] After deploy: `nvidia-smi` on the GPU host (read-only); see "On the GPU host".
+10. [x] whisper never idled out on the GPU host (see Findings). Cameron: "stop
     whisper running in restitch. we don't need the recording". ops `2d362ee6`
     sets `transcription.enabled: false`; Server Deploys run 49755973175
-    succeeded. At 12:44 AM PST (08:44Z) sentinel shows no whisper-server,
+    succeeded. At 12:44 AM PST (08:44Z) the GPU host shows no whisper-server,
     stitchd 2047 MiB, GPU total 14,258 MiB.
 
 ## Measurements
@@ -97,9 +97,9 @@ Projected whisper-server while loaded: ~1.45 GiB (q8_0); unloaded: 0.
 
 Steady-state need is a few frames per output (queue depth 6, NVENC holds ~4,
 one being built, one snapshot ref), so most of this should come back; the
-sentinel reading after deploy is the real number.
+The GPU host reading after deploy is the real number.
 
-### On sentinel (`nvidia-smi`, after the deploy)
+### On the GPU host (`nvidia-smi`, after the deploy)
 
 | process | before (2026-12-15) | 35 s after boot (06:57Z) | 12 min after (07:09Z) |
 |---|---|---|---|
@@ -111,7 +111,7 @@ The entrypoint quantized the model on first start in 6.3 s (779.8 MB file).
 
 ## Findings
 
-- **whisper does not idle out on sentinel, even at 11 PM.** Shop noise
+- **whisper does not idle out on the GPU host, even at 11 PM.** Shop noise
   crosses restitch's own silence gate (`silence_threshold_db: -30`; the mono
   mix sat at −38.6 dB) about every 30–60 s: `transitions_total` 21 at 729 s
   of pump uptime, 27 at 765 s. Each crossing of ≥ 0.4 s is sent to
@@ -135,7 +135,7 @@ The entrypoint quantized the model on first start in 6.3 s (779.8 MB file).
   `av_hwframe_transfer_data` is supported (`cuda_transfer_data`).
 - The dashboard prewarms thumbnails every 60 s (`src/dashboard.ts`), so the
   audio-only cameras' thumbnail decoders were opened at boot and never closed.
-- CPU whisper on noook: ~0.5× real time per utterance at 4 threads because every
+- CPU whisper on the development machine: ~0.5× real time per utterance at 4 threads because every
   clip pays a full 30 s encoder window; packing clips into 28 s chunks fixed it.
 
 ## Open questions
@@ -143,4 +143,4 @@ The entrypoint quantized the model on first start in 6.3 s (779.8 MB file).
 1. Noticed, not fixed: an audio-only camera's thumbnail (`blue`, `bullet`) is
    decoded once and never refreshed, since `latest()` succeeds from then on.
 2. ~~How to stop noise from keeping whisper loaded~~: moot, transcription
-   is off on sentinel.
+   is off on the GPU host.

@@ -8,20 +8,20 @@ belongs inside stitchd rather than in a second ffmpeg.
 
 ## Environment / context
 
-- restitch repo (this one). Deployed to sentinel; live config is owned by the
-  **ops** repo at `servers/sentinel/restitch/config.yaml`.
+- restitch repo (this one). Deployed to the GPU host; live config is owned by the
+  **ops** repo at `servers/<gpu-host>/restitch/config.yaml`.
 - Video: `stitchd` (compositor/, C++/CUDA) reads 8 of the 10 `raw/*` paths
   (5 `comp-in` + 3 `aux`).
 - Audio: `src/transcribe.ts` launches **one ffmpeg with N RTSP inputs**
   (`-allowed_media_types audio`) → `amerge` → N-channel s16le → piped to a Bun
   consumer doing max-mix + per-channel RMS + silence detection + whisper.
 - mediamtx is the fan-out point. **The NVR is read once per camera** — verified:
-  exactly 10 TCP connections to `10.255.0.2:7447`, one per camera.
+  exactly 10 TCP connections to `10.20.0.2:7447`, one per camera.
 
 ## The regression (2026-07-28)
 
 Adding the `bullet` camera took the audio pump from 9 → 10 inputs. Discards, per
-UTC hour, from sentinel's own logs:
+UTC hour, from the GPU host's own logs:
 
 ```
 07-27 13..23  ~1,100/hr    ← chronic baseline (already non-zero!)
@@ -72,7 +72,7 @@ below.**
 
 ### CORRECTION: it is not a camera-count capacity limit
 
-After sentinel rebooted (the ops timezone change), measured with the **same 10
+After the GPU host rebooted (the ops timezone change), measured with the **same 10
 cameras** still in the pump:
 
 | Measurement | Result |
@@ -130,7 +130,7 @@ the host process list, and the NVR connection count.
 
 ```mermaid
 flowchart TD
-    NVR["UniFi NVR<br/>10.255.0.2:7447<br/>10 cameras"]
+    NVR["UniFi NVR<br/>10.20.0.2:7447<br/>10 cameras"]
 
     subgraph MTX["mediamtx (in the restitch container)"]
         RAW["raw/* - 10 paths<br/>source: rtspSource<br/>mediamtx pulls these itself"]
@@ -206,7 +206,7 @@ What the diagram makes obvious:
        so the bug cannot recur. stitchd already demuxes these streams and throws
        the audio away at main.cpp:130. See the VERDICT section.
 5. [x] Replace `appendMono`'s grow-and-copy with a fixed-size ring buffer.
-       Done after it took sentinel down: see
+       Done after it took the GPU host down: see
        `plans/transcribe-append-mono-oom.md`.
 
 ## Instrumentation (shipped `d70e016`) — how to read it
@@ -227,7 +227,7 @@ same stream as mediamtx's discard warnings so the two can be correlated:
 Read it with:
 
 ```bash
-ssh sentinel 'docker logs restitch --since 6h 2>&1 | grep "pump: uptime"'
+ssh gpu-host 'docker logs restitch --since 6h 2>&1 | grep "pump: uptime"'
 ```
 
 - `lag` — **cumulative** seconds of audio behind real time. Catches slow drift
@@ -399,7 +399,7 @@ Cause, in `src/process.ts` (fixed in `f233404`):
 | two stitchd (07-28 → 07-29) | 150–1,030 per 10 min, sustained |
 | one stitchd (after fix) | **0 per 90 s**, all 6 paths ready |
 
-The 24 h sampler series (saved on sentinel at
+The 24 h sampler series (saved on the GPU host at
 `/opt/restitch/diag/discard-watch-2026-07-28.csv`) shows discards absent at
 uptime 0, then persistently non-zero from ~2 h onward — i.e. appearing once a
 watchdog restart had had a chance to race, not scaling with time or load.
@@ -422,12 +422,12 @@ capacity". Camera count was never the variable.
 
 ## Recurrence watch (step 3) — COMPLETE, see above
 
-A sampler is running on sentinel: `/tmp/discard-watch.sh` → `/tmp/discard-watch.csv`,
+A sampler is running on the GPU host: `/tmp/discard-watch.sh` → `/tmp/discard-watch.csv`,
 one row per 10 min for 24 h (`timestamp, uptime_s, discards_per_10min, bun_cpu`).
 Started 2026-07-28 ~06:45 UTC, right after the `aa27470` deploy (restitch
 restarted 06:40:49 UTC, pump back to 10 cameras, discards 0/60 s).
 
-Read it with: `ssh sentinel 'column -s, -t /tmp/discard-watch.csv'`
+Read it with: `ssh gpu-host 'column -s, -t /tmp/discard-watch.csv'`
 
 **Interpretation:**
 

@@ -101,7 +101,7 @@ export function launchManaged(
             // is rebuilt by superviseConsumer). One that throws anyway throws
             // on every chunk, so the full error is logged at most once a
             // minute, with a count of what was dropped meanwhile — a trace per
-            // chunk is what filled sentinel's disk with 79 GB of log in 2026-11.
+            // chunk is what filled the GPU host's disk with 79 GB of log in 2026-11.
             try {
               onStdout(value);
             } catch (e) {

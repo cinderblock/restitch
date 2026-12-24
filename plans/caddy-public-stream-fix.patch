@@ -1,7 +1,7 @@
-diff --git a/servers/sentinel/sites.d/stream.tomsawyerlabs.com.caddy b/servers/sentinel/sites.d/stream.tomsawyerlabs.com.caddy
+diff --git a/servers/gpu-host/sites.d/stream.tomsawyerlabs.com.caddy b/servers/gpu-host/sites.d/stream.tomsawyerlabs.com.caddy
 index 149f9f1..ed44e19 100644
---- a/servers/sentinel/sites.d/stream.tomsawyerlabs.com.caddy
-+++ b/servers/sentinel/sites.d/stream.tomsawyerlabs.com.caddy
+--- a/servers/gpu-host/sites.d/stream.tomsawyerlabs.com.caddy
++++ b/servers/gpu-host/sites.d/stream.tomsawyerlabs.com.caddy
 @@ -1,12 +1,13 @@
 -# Public video stream endpoint — restitch (MediaMTX) on this box.
 -# Exposes ONLY the approved stream (all-field); every other stream, the
@@ -38,7 +38,7 @@ index 149f9f1..ed44e19 100644
 +#                           whole exchange (mediamtx's player behaved the same
 +#                           way, which is why this contract is worth keeping).
  #
- # STREAM_WEBRTC_TOKEN comes from the sentinel GitHub environment secret via
+ # STREAM_WEBRTC_TOKEN comes from the GPU host GitHub environment secret via
  # deploy.sh → .env → container env. If the secret is missing, deploy.sh
 @@ -33,41 +37,42 @@ stream.tomsawyerlabs.com {
  		query token={env.STREAM_WEBRTC_TOKEN}

@@ -15,22 +15,22 @@ our own CUDA. It is NOT the ffmpeg CLI and has no ffmpeg filtergraph.
 ## Status
 Phase 1a — toolchain/link check only (`src/main.cpp`). No real compositing yet.
 
-## Build / dev loop (on sentinel)
+## Build / dev loop (on the GPU host)
 Compiling needs the libav* dev libs + CUDA toolkit, which live in the
 `stitchd-dev` image (= the ffmpeg-builder + cmake). The GPU is only needed to
 *run*, not to compile.
 
 ```sh
-# from a machine with the source, sync it to sentinel:
-scp -r compositor sentinel:/tmp/stitchd-src
+# from a machine with the source, sync it to the GPU host:
+scp -r compositor gpu-host:/tmp/stitchd-src
 
 # compile (no GPU needed):
-ssh sentinel 'docker run --rm -v /tmp/stitchd-src:/src -w /src/build \
+ssh gpu-host 'docker run --rm -v /tmp/stitchd-src:/src -w /src/build \
   -e PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig stitchd-dev:latest \
   sh -c "cmake .. && make -j"'
 
 # run (needs the GPU):
-ssh sentinel 'docker run --rm --gpus all -v /tmp/stitchd-src:/src \
+ssh gpu-host 'docker run --rm --gpus all -v /tmp/stitchd-src:/src \
   stitchd-dev:latest /src/build/stitchd'
 ```
 

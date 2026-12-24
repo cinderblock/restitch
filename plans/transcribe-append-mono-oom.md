@@ -1,4 +1,4 @@
-# Transcription consumer OOM loop filled sentinel's disk (2026-11)
+# Transcription consumer OOM loop filled the GPU host's disk (2026-11)
 
 ## Goal
 
@@ -8,7 +8,7 @@ instead of logging a stack trace per chunk forever.
 
 ## What happened
 
-- Image `sha256:c18b33c5…` (restitch `7b11638`, Bun 1.3.0) on sentinel.
+- Image `sha256:c18b33c5…` (restitch `7b11638`, Bun 1.3.0) on the GPU host.
 - From 2026-11-18 2:05 PM PST (22:05Z) to a manual restart on 2026-11-26
   2:01 AM PST (10:01Z), every PCM chunk threw `RangeError: Out of memory` at
   `appendMono` (transcribe.ts:349, `new Uint8Array(monoBuffer.length +
@@ -19,8 +19,8 @@ instead of logging a stack trace per chunk forever.
 ## Findings
 
 - **`monoBuffer` did not grow without bound.** `appendMono` trimmed it to
-  `KEEP_BYTES` (`(silence_min + max_segment + 2) s`, 730 KB at sentinel's
-  defaults; sentinel's config sets no transcription keys) once it passed
+  `KEEP_BYTES` (`(silence_min + max_segment + 2) s`, 730 KB at the GPU host's
+  defaults; the GPU host's config sets no transcription keys) once it passed
   `KEEP_BYTES + 16000`. So the failing allocation was always about 730 KB.
 - **What it did was churn.** Each call allocated and copied the whole 730 KB
   buffer, plus a second 730 KB `slice` on each trim. It was called once per
@@ -71,5 +71,5 @@ instead of logging a stack trace per chunk forever.
 
 ## Not done here
 
-- Docker log-size caps are being added in ops by the sentinel disk-usage
+- Docker log-size caps are being added in ops by the GPU host disk-usage
   thread. They limit the damage but do not fix this.

@@ -39,11 +39,11 @@ draining. User is OK with slightly slow cold starts.
   (can de-phase per-output keyframes to avoid the NVENC keyframe-wave spikes).
 
 ## Environment / context
-- Box: sentinel — RTX 4090 (Ada, sm_89), Ubuntu 24.04, driver 595.71.05,
+- Box: the GPU host — RTX 4090 (Ada, sm_89), Ubuntu 24.04, driver 595.71.05,
   24-core CPU. restitch runs in Docker (container `restitch`), single bun
   supervisor process launching mediamtx + ffmpeg(s) + whisper + dashboard.
 - Repo: cinderblock/restitch, local `C:\Users\camer\git\Personal Projects\Top
-  Down`. Config owned by ops repo (cinderblock/ops, local `…\jackson`),
+  Down`. Config owned by ops repo (cinderblock/ops, local `…\ops`),
   delivered to `/opt/restitch/config.yaml`.
 - We ALREADY build ffmpeg from source in the image (ffmpeg-builder stage:
   n7.1.5, --enable-nonfree --enable-cuda-nvcc --enable-libnpp, sm_89, + our 2
@@ -128,7 +128,7 @@ draining. User is OK with slightly slow cold starts.
    0 and quality (no generation loss vs current).
 5. **Backpressure/drop scheduler.** Per-output bounded queues, drop policy,
    priorities; input drop/stall handling. Test by throttling a reader.
-6. **Cutover.** Flip `compositor: native` on sentinel; keep ffmpeg fallback a
+6. **Cutover.** Flip `compositor: native` on the GPU host; keep ffmpeg fallback a
    while; then remove the ffmpeg compositor path.
 
 ## Findings / gotchas (append as we learn)
@@ -137,12 +137,12 @@ draining. User is OK with slightly slow cold starts.
   /opt/ffmpeg, CUDA 12.9 devel (nvcc), g++, NPP. Built `stitchd-dev:latest` =
   that + cmake 3.28. Compile in it (no GPU needed); run with `--gpus all`
   `-e NVIDIA_DRIVER_CAPABILITIES=compute,video`. Source synced to
-  sentinel:/tmp/stitchd-src. libav is n7.1.5 (avformat 61.7.103).
+  gpu-host:/tmp/stitchd-src. libav is n7.1.5 (avformat 61.7.103).
 - libav is STATIC (.a, no --enable-shared). CMake links via pkg-config; use
   the `_STATIC_STATIC_LIBRARIES` var + `PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig`
   to pull transitive deps. Works (Phase 1a links clean).
 - compositor/** is NOT in deploy.yml trigger paths (src/**, containers/**,
-  servers/**), so committing compositor code does NOT trigger a sentinel
+  servers/**), so committing compositor code does NOT trigger a GPU-host
   deploy. Safe to iterate freely until we wire it into the image/config.
 - Phase 1 gotchas (all resolved):
   * RTSP publish to mediamtx needs AV_CODEC_FLAG_GLOBAL_HEADER on the encoder
@@ -225,12 +225,12 @@ draining. User is OK with slightly slow cold starts.
       watched like the ffmpeg compositor; ffmpeg path retained for fallback.
       Dockerfile compositor-builder stage compiles stitchd (91MB, static libav*
       + cudart, no NPP) into the runtime image. DEPLOYED + FLIPPED TO NATIVE on
-      sentinel (user authorized, 2026-07-22): stitchd publishes all 6 outputs
+      the GPU host (user authorized, 2026-07-22): stitchd publishes all 6 outputs
       to mediamtx, all 15 paths ready, 0 drops at 1200 frames, GPU 45% / 7.7GB
       (down from ffmpeg's ~13.5GB — one decode per camera). Revert = set
       `compositor: ffmpeg`.
 
-## STATUS: LIVE. The custom compositor is in production on sentinel, producing
+## STATUS: LIVE. The custom compositor is in production on the GPU host, producing
 ## every stream, ffmpeg filtergraph retired. Remaining: watch clock-regression
 ## = 0 (the original bug) and keep an eye on stability.
 
@@ -275,7 +275,7 @@ our own code, proving the compositing kernel + the async tick scheduler.
 
 ## Benchmark: stitchd vs ffmpeg producing `full` (2026-07-21)
 Both produce the identical 7560x2688 HEVC (cq18/p4/hq/bf0/g60), 5-bay
-vstack+rotate90. Run on sentinel concurrently with live production (shared
+vstack+rotate90. Run on the GPU host concurrently with live production (shared
 GPU), so absolute numbers are suppressed but the RATIO is fair.
 - **Max throughput (unpaced, 600 frames from 5 local files):**
   stitchd **37.1 fps** (16.2s) vs ffmpeg **30.4 fps** (19.7s) → stitchd

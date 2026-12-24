@@ -1,21 +1,21 @@
-# sentinel: restitch OOM-killed, then crash-looping (2026-10-02)
+# The GPU host: restitch OOM-killed, then crash-looping (2026-10-02)
 
 ## Goal
 
-restitch on sentinel went down at 02:02 PDT on 2026-10-02 and never came back.
+restitch on the GPU host went down at 02:02 PDT on 2026-10-02 and never came back.
 Find out why, get it running again, and fix the causes so neither half of the
 failure can recur.
 
 ## Environment / context
 
-- Host: `sentinel` (ssh alias works from Noook), Ubuntu, kernel 7.0.0-34, 122 GiB
+- Host: `gpu-host` (ssh alias works from the development machine), Ubuntu, kernel 7.0.0-34, 122 GiB
   RAM, RTX 4090, driver 595.91.07 (healthy — this was NOT the NVIDIA mismatch).
 - Container `restitch`, `restart: unless-stopped`, host networking. Image pinned
-  by ops: `servers/sentinel/stacks/restitch/pin.json` in `cinderblock/ops`
+  by ops: `servers/<gpu-host>/stacks/restitch/pin.json` in `cinderblock/ops`
   (checkout: `~/git/Personal Projects/ops`). Pin at the time of the incident:
   `sha256:692c37de…` = restitch commit `1e43792`.
 - restitch CI (`.github/workflows/build.yml`) only BUILDS an image. What runs is
-  decided by the ops pin + config (`servers/sentinel/stacks/restitch/config.yaml`),
+  decided by the ops pin + config (`servers/<gpu-host>/stacks/restitch/config.yaml`),
   applied by the ops "Server Deploys" workflow on push to ops `master`.
 - Bun in the image: 1.3.0 (`ARG BUN_VERSION` in `containers/restitch/Dockerfile`).
 - Host keeps `sar` history in `/var/log/sysstat/` (about 9 days) — this is what
@@ -96,7 +96,7 @@ roughly every 4.5 days of uptime, not a one-off.
 6. [x] Tested before pinning — see "How Tier 2 was tested".
 7. [x] Image `sha256:d3ef38c3…` built from `0c0d7b8`; pinned with the user's
        yes in ops `55991cc`, deployed 13:49 PDT.
-8. [x] Verified on sentinel: 0 restarts, six outputs advancing with 0 drops,
+8. [x] Verified on the GPU host: 0 restarts, six outputs advancing with 0 drops,
        nine raw streams, `raw/bullet` present as an input that is retrying
        ("unavailable (Invalid data…) — retrying until it answers"), dashboard
        200, 640 MiB of 8 GiB.
@@ -105,7 +105,7 @@ roughly every 4.5 days of uptime, not a one-off.
 
 ## How Tier 2 was tested
 
-sentinel cannot pull the CI image, so stitchd was built from source there in
+the GPU host cannot pull the CI image, so stitchd was built from source there in
 the old `stitchd-build:test` image (`cmake` with
 `-DCMAKE_PREFIX_PATH="/opt/ffmpeg;/opt/libdatachannel"`) and run as a side
 instance on ports 8556/8891/8191, reading production's own `raw/*` streams
@@ -146,7 +146,7 @@ keep the literal out of the rest of the command.
   after a transcript. Nothing in `onStdout` can obviously throw. Candidates: a
   Bun stream bug (read() never resolving), or an exception we have not spotted.
   The new code logs either case and recovers from both.
-- sentinel cannot `docker pull ghcr.io/cinderblock/restitch` as `cameron`
+- The GPU host cannot `docker pull ghcr.io/cinderblock/restitch` as `cameron`
   ("denied") — only the ops deploy can. So a new image cannot be smoke-tested
   on the box before it is pinned; test stitchd by building from source in the
   old `stitchd-build:test` image there instead (see `plans/tmp-side-instance.sh`).
@@ -188,4 +188,4 @@ keep the literal out of the rest of the command.
 - Don't "fix" B by defaulting a missing probe to 2560x1440 — a silent default
   for a camera that DOES size a layout is exactly what the fatal error exists
   to prevent. Only cameras with no layout role may be skipped.
-- Don't hand-edit anything on sentinel; restore goes through the ops repo.
+- Don't hand-edit anything on the GPU host; restore goes through the ops repo.

@@ -2,7 +2,7 @@
 //
 // Replaces mediamtx's WebRTC server — Stage 4 of
 // plans/stitchd-absorb-mediamtx.md. This is the piece that carries the public
-// field stream (stream.tomsawyerlabs.com → Cloudflare → office → steamboat →
+// field stream (stream.tomsawyerlabs.com → Cloudflare → office → the field server →
 // here), so three contracts from the mediamtx config must survive exactly:
 //
 //   1. Media rides ONE UDP port, 8189. The office WAN forward points at

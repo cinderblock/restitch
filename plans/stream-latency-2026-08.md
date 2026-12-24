@@ -10,7 +10,7 @@ new instance of an old *symptom*, not the old cause.
 
 ## Environment
 
-- sentinel, up 4 days. `restitch` container (network_mode: host), up 2 days.
+- The GPU host, up 4 days. `restitch` container (network_mode: host), up 2 days.
 - Inside the container: `bun run src/index.ts` (supervisor + dashboard),
   `stitchd`, `whisper-server`.
 - stitchd args: `--out null --hls-dir /tmp/hls --rtsp-port 8554
@@ -29,7 +29,7 @@ Includes up to a GOP of connect delay, so these are upper bounds.
 
 | Path | OSD time | Captured at | Latency |
 | --- | --- | --- | --- |
-| NVR direct `rtsp://10.255.0.2:7447/<bay-1>` | 19:59:21 | 19:59:23 | **~1-2 s** |
+| NVR direct `rtsp://10.20.0.2:7447/<bay-1>` | 19:59:21 | 19:59:23 | **~1-2 s** |
 | stitchd `raw/bay-1` (verbatim republish) | 19:59:25 | 19:59:26 | **~1 s** |
 | stitchd `full-low` composite over RTSP | 19:59:56-57 | 19:59:58 | **~1-2 s** |
 | HLS via dashboard `/hls/full-low/index.m3u8` | 20:01:28-29 | 20:01:36 | **~7-8 s** |
@@ -47,7 +47,7 @@ Supporting evidence that the compositor is not backlogged:
 
 ## Findings / gotchas
 
-- **The 20 s is not reproducible from inside sentinel.** Whatever is late is
+- **The 20 s is not reproducible from inside the GPU host.** Whatever is late is
   late in the *viewing* path (client, network, or a proxy), not in stitchd.
 - **`full` has a client that can't keep up.** The log repeats
   `client playing 'full'` → `client on 'full' stopped reading — dropped` on a
@@ -86,7 +86,7 @@ data accumulates in the kernel send buffer, and since TCP is lossless and
 in-order, every accumulated byte is latency the viewer must sit through. There
 is no drop-oldest and no resync-to-keyframe.
 
-**Experiment.** Injected a deliberately slow reader on sentinel:
+**Experiment.** Injected a deliberately slow reader on the GPU host:
 `ffmpeg -readrate 0.9 -rtsp_transport tcp -i rtsp://localhost:8554/full-low -f null -`
 (reads at 90 % of realtime), then sampled `ss -tn 'sport = :8554'`:
 
@@ -476,7 +476,7 @@ Asked: can the entry stream be closer to realtime without losing the frame
 sync? Measured against the Foyer camera's OSD clock (Doorbell's OSD is cropped
 out of `entry`), 2026-11-09 ~11:30 AM PST:
 
-- **Camera → NVR → sentinel:** 0.04-0.53 s (ffmpeg on sentinel,
+- **Camera → NVR → the GPU host:** 0.04-0.53 s (ffmpeg on the GPU host,
   `-use_wallclock_as_timestamps 1 -copyts`, arrival time vs OSD).
 - **stitchd `entry` output:** ~0.3-0.8 s. The OSD second ticks irregularly
   through stitchd's newest-frame-per-tick pacing, so this is a band, not a
@@ -502,7 +502,7 @@ pairing in stitchd is untouched by any of this.
 ### How to measure this again
 
 - **This PC's clock was 8.6 s slow** (Windows Time service stopped). Correct
-  every local timestamp against sentinel (`ssh sentinel date +%s.%N`, take the
+  every local timestamp against the GPU host (`ssh gpu-host date +%s.%N`, take the
   lowest-RTT sample) or the numbers are nonsense: the first raw read said VLC
   was 6 s *ahead* of reality.
 - Headless VLC frame capture: `-I dummy --vout vdummy --avcodec-hw=none

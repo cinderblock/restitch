@@ -22,7 +22,7 @@ Attribution, in order:
 3. `rtsp://localhost:8554/raw/doorbell` (stitchd's verbatim republish):
    **30 s timeout, "Output file does not contain any stream"** — stitchd was
    serving no doorbell video at all.
-4. `rtsp://10.255.0.2:7447/GLb91oJSNXjzpOcF` (same camera, direct from the
+4. `rtsp://10.20.0.2:7447/<stream key>` (same camera, direct from the
    NVR): grabbed a valid frame in ~1 s. **The camera was fine the whole time.**
 5. The audio mixer had been saying so for a while:
    `underruns: ... raw/doorbell=919300ms` against <2000 ms for every other

@@ -32,43 +32,43 @@ A single bun process supervises the whole stack:
 
 ## Deployment
 
-Runs as a container on **sentinel** (RTX 4090), sharing the host's GPU through
+Runs as a container on **the GPU host** (RTX 4090), sharing the host's GPU through
 the NVIDIA Container Toolkit. Everything about *how* and *which build* is owned
 by the [ops repo](https://github.com/cinderblock/ops); this repo only produces
 the image.
 
 **Pushing to `master` does not deploy.** `.github/workflows/build.yml` builds
 `containers/restitch/Dockerfile` on a GitHub-hosted runner and publishes
-`ghcr.io/cinderblock/restitch:<sha>` — and stops. Which build sentinel runs is
-pinned in ops at `servers/sentinel/stacks/restitch/pin.json`; only an ops push
+`ghcr.io/cinderblock/restitch:<sha>` — and stops. Which build the GPU host runs is
+pinned in ops at `servers/<gpu-host>/stacks/restitch/pin.json`; only an ops push
 changes it, and rollback is reverting that pin. The build is slow (whisper.cpp
 with cuBLAS and ffmpeg both compile from source against CUDA), so the workflow
 reclaims runner disk first and uses a registry build cache.
 
 **Config is owned by ops too.** `config.yaml` (cameras, composite layout,
-crops, transcription tuning) lives at `servers/sentinel/stacks/restitch/` in
+crops, transcription tuning) lives at `servers/<gpu-host>/stacks/restitch/` in
 ops and is bind-mounted read-only at `/etc/restitch/config.yaml`. Editing it
 there and pushing ops recreates the container with the new config.
 
-It used to work the other way: a self-hosted runner on sentinel built the
+It used to work the other way: a self-hosted runner on the GPU host built the
 image locally on every push and brought it up itself. That runner is gone.
 
 ### Stream URLs
 
 After deploy, the box exposes (via `network_mode: host`):
 
-- RTSP `rtsp://sentinel:8554/<path>`
-- WebRTC `http://sentinel:8889/<path>/` (browser-playable, low latency)
-- HLS `http://sentinel:8890/<path>/`
-- mediamtx API `http://sentinel:9997/v3/paths/list`
-- Dashboard `http://sentinel:9000/`
+- RTSP `rtsp://gpu-host:8554/<path>`
+- WebRTC `http://gpu-host:8889/<path>/` (browser-playable, low latency)
+- HLS `http://gpu-host:8890/<path>/`
+- mediamtx API `http://gpu-host:9997/v3/paths/list`
+- Dashboard `http://gpu-host:9000/`
 
 Paths come from `config.yaml`: `raw/<camera-slug>`, `full`, `full-low`,
 `the-field`, `john`, `entry`, plus any `extra_composites`.
 
 ## GPU memory
 
-sentinel's GPU is shared with other workloads, so restitch holds only what it
+The host's GPU is shared with other workloads, so restitch holds only what it
 is using:
 
 - **whisper-server runs on demand.** It is loaded once at startup, to prove it

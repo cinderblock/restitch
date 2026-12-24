@@ -2,7 +2,7 @@
 
 ## Status: mediamtx is gone
 
-Verified on sentinel after the cutover deploy (`4b46911`):
+Verified on the GPU host after the cutover deploy (`4b46911`):
 
 ```
 mediamtx processes           0
@@ -43,7 +43,7 @@ fixed:
 **Testing lesson worth keeping:** ffmpeg re-derives timing and masks broken RTP
 timestamps. Validating an RTSP server with ffmpeg alone is not sufficient —
 parse the RTP headers, or test with a strict client.
-`/tmp/rtpcheck.py` on sentinel captures interleaved RTP and prints frame deltas.
+`/tmp/rtpcheck.py` on the GPU host captures interleaved RTP and prints frame deltas.
 
 ## Own UI — done
 
@@ -77,7 +77,7 @@ viewers, `/api/snapshot/*` real JPEGs, dashboard 200.
 The staged ops patch only rewrites paths (`/webrtc/` → `/whep/`, `/all-field` →
 `/hls/all-field`). Reviewed against what stitchd and the dashboard actually
 serve, that is **not enough** — three separate breaks, all verified by reading
-the serving code, none by hitting the box (sentinel was rebooting):
+the serving code, none by hitting the box (the GPU host was rebooting):
 
 1. **No player page anywhere.** mediamtx served an HTML player at both
    `/all-field` (hls.js) and `/webrtc/all-field`. stitchd's WHEP handler is
@@ -103,7 +103,7 @@ broken: the dashboard builds LAN HLS links against the dead `:8890`
 
 ### Status 2026-08-05: backends DONE and verified, Caddy still pending
 
-Measured baseline before any change (curl on sentinel, real SNI):
+Measured baseline before any change (curl on the GPU host, real SNI):
 
 ```
 GET /all-field                 502   (Caddy proxying to the dead :8890)
@@ -179,7 +179,7 @@ scoreboard actually iframes — the player *page* (`/all-field`) or the playlist
 (`/all-field/index.m3u8`) straight into its own player. If it is the playlist,
 the HLS player page is unnecessary and the staged rewrite is already enough for
 that transport. Check Caddy's access log for `stream.tomsawyerlabs.com` once
-sentinel is back up.
+The GPU host is back up.
 
 ### Do not
 
@@ -204,7 +204,7 @@ localhost RTSP hop.
 ## Why (measured, not assumed)
 
 The `raw/*` fan-out exists almost entirely to serve ourselves. RTSP sessions on
-sentinel over a 6 h window:
+the GPU host over a 6 h window:
 
 ```
 ~23,000 sessions from 127.0.0.1   (stitchd, audio pump, snapshotter)
@@ -256,7 +256,7 @@ direct cause of the still-open "reader is too slow" discards
   that pump entirely.
 - **Deploy authority (user, 2026-07-30):** free to build/deploy new stitchd
   binaries and restart the restitch container / streams without asking.
-  **Do NOT reboot sentinel** — other work is running on that box in parallel.
+  **Do NOT reboot the GPU host** — other work is running on that box in parallel.
   So: `docker restart restitch` and stitchd swaps are fine; anything that
   reboots the host is not, including deploys that could trip the
   NVIDIA-driver reboot path in the ops repo.
@@ -264,7 +264,7 @@ direct cause of the still-open "reader is too slow" discards
 ## The one genuinely risky piece
 
 WebRTC (Stage 4) carries the **public field stream**: `stream.tomsawyerlabs.com`
-→ Cloudflare → office → steamboat → sentinel, gated by `STREAM_WEBRTC_TOKEN` in
+→ Cloudflare → office → the field server → the GPU host, gated by `STREAM_WEBRTC_TOKEN` in
 Caddy, with media on a **WAN-forwarded UDP 8189**. Three contracts must survive
 byte-for-byte or the public stream breaks:
 
@@ -314,7 +314,7 @@ discard bug dies in Stage 1.
        packets, so clients cut over one at a time instead of in a flag day.
        libavformat's rtp muxer does packetization; one muxer per client; TCP
        interleaved only; a busy client is skipped, never queued behind.
-       Verified live: `rtsp://sentinel:8555/entry` reports h264 1200x1352 @30
+       Verified live: `rtsp://gpu-host:8555/entry` reports h264 1200x1352 @30
        and decodes cleanly, as does `the-field`.
 
 4. [~] **WebRTC via libdatachannel** + WHEP. Preserve the three contracts above.
@@ -408,7 +408,7 @@ consumers are repointed:
 
 | Consumer | today | after cutover |
 | --- | --- | --- |
-| VLC / Home Assistant | `rtsp://sentinel:8554/<name>` | `:8555` |
+| VLC / Home Assistant | `rtsp://gpu-host:8554/<name>` | `:8555` |
 | pFMS scoreboard (HLS) | mediamtx `:8890` | dashboard `/hls/<name>/index.m3u8` |
 
 Repointing is an ops-repo config change, not a restitch one.
@@ -422,7 +422,7 @@ never had an uninterrupted 3 h window. To actually confirm it, stop deploying
 and leave the box alone for ~4 h, then check:
 
 ```bash
-ssh sentinel 'docker inspect restitch --format "{{.State.StartedAt}}";   docker logs restitch --since 30m 2>&1 | grep -c "reader is too slow"'
+ssh gpu-host 'docker inspect restitch --format "{{.State.StartedAt}}";   docker logs restitch --since 30m 2>&1 | grep -c "reader is too slow"'
 ```
 
 ## Stream-copy accounting (the actual scoreboard)

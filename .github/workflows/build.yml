@@ -3,15 +3,15 @@ name: Build image
 # Push to master → build the CUDA image and push it to GHCR. That is the whole
 # job: this repo publishes a *candidate*, it does not deploy.
 #
-# What runs on sentinel is decided in the ops repo (cinderblock/ops) by
-# servers/sentinel/stacks/restitch/pin.json, which names an image digest.
+# What runs on the GPU host is decided in the ops repo (cinderblock/ops) by
+# servers/<gpu-host>/stacks/restitch/pin.json, which names an image digest.
 # Shipping a build is two steps: push here, then edit that pin and push ops.
 #
-# This repo used to run `bash servers/sentinel/deploy.sh` on a self-hosted
+# This repo used to run `bash servers/<gpu-host>/deploy.sh` on a self-hosted
 # runner as `cameron` — who is in the docker group, so root-equivalent — on a
 # box shared with another tenant. See ops plans/ops-owned-app-deploys.md.
 #
-# The trade this makes: sentinel's 24 cores and its local layer cache are gone,
+# The trade this makes: the GPU host's 24 cores and its local layer cache are gone,
 # so a cold build here is slow (whisper.cpp with cuBLAS and ffmpeg both compile
 # from source against CUDA). The repo is public, so hosted minutes are free —
 # the cost is wall-clock, not money. Registry cache below keeps the incremental
@@ -154,6 +154,6 @@ jobs:
             echo '}'
             echo '```'
             echo
-            echo "Paste that into \`servers/sentinel/stacks/restitch/pin.json\`"
-            echo "in cinderblock/ops and push. Nothing reaches sentinel until you do."
+            echo "Paste that into \`servers/<gpu-host>/stacks/restitch/pin.json\`"
+            echo "in cinderblock/ops and push. Nothing reaches the GPU host until you do."
           } >> "$GITHUB_STEP_SUMMARY"

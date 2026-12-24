@@ -1,7 +1,7 @@
 #!/bin/sh
 # session-churn.sh — RTSP session churn per client/path over 24h.
 # Line shapes:
-#   ... INF [RTSP] [session e2e7e111] created by 10.255.0.77:42967
+#   ... INF [RTSP] [session e2e7e111] created by 10.20.0.77:42967
 #   ... INF [RTSP] [session e2e7e111] is reading from path 'all-field', with TCP, ...
 #   ... INF [RTSP] [session e2e7e111] destroyed: torn down by client
 docker logs restitch --since 24h 2>&1 | grep '\[RTSP\] \[session ' > /tmp/rtsp-lines.txt
@@ -18,11 +18,11 @@ awk '/created by/ {id=$6; sub(/\]$/,"",id); addr=$9; sub(/:[0-9]+$/,"",addr); cr
      }
      END {for (k in c) printf "%7d  %s\n", c[k], k}' /tmp/rtsp-lines.txt | sort -rn | head -25
 
-echo "--- 10.255.0.77 sessions created per hour ---"
-grep 'created by 10.255.0.77' /tmp/rtsp-lines.txt | cut -c1-13 | sort | uniq -c
+echo "--- 10.20.0.77 sessions created per hour ---"
+grep 'created by 10.20.0.77' /tmp/rtsp-lines.txt | cut -c1-13 | sort | uniq -c
 
-echo "--- destroy reasons for 10.255.0.77 sessions ---"
-awk '/created by 10.255.0.77/ {id=$6; sub(/\]$/,"",id); mine[id]=1}
+echo "--- destroy reasons for 10.20.0.77 sessions ---"
+awk '/created by 10.20.0.77/ {id=$6; sub(/\]$/,"",id); mine[id]=1}
      /destroyed/ {id=$6; sub(/\]$/,"",id); if (mine[id]) {s=$0; sub(/^.*destroyed/, "destroyed", s); r[s]++}}
      END {for (k in r) printf "%6d  %s\n", r[k], k}' /tmp/rtsp-lines.txt | sort -rn | head -10
 

@@ -9,8 +9,8 @@ sub-streams) — either fails to load for many minutes or plays choppy/out-of-sy
 `/entry` (a separate ffmpeg process) always worked, which was the misleading clue.
 
 ## Environment
-- Box: sentinel (RTX 4090, Ubuntu 24.04), restitch in Docker container `restitch`.
-- Live config: jackson `servers/sentinel/restitch/config.yaml` → delivered to
+- Box: the GPU host (RTX 4090, Ubuntu 24.04), restitch in Docker container `restitch`.
+- Live config: ops `servers/<gpu-host>/restitch/config.yaml` → delivered to
   `/opt/restitch/config.yaml`, dir-mounted read-only at `/etc/restitch`.
 - Main compositor: one ffmpeg, 5 NVDEC inputs → vstack → transpose → `split=4` →
   `[split_0]`=full(HEVC), `[split_1..3]`=full-low/the-field/john (H.264, crop+scale).
@@ -547,7 +547,7 @@ RESOLUTION (A/B-isolated, deployed, live-verified):
   perfect 30fps grids (1800/1800 pkts); entry is natively 10fps (600 pkts,
   100ms cadence — its "gap>100ms" lines were float noise on the nominal
   interval, not gaps). No non-monotonic/discontinuity warnings in 3h of
-  container logs. Sentinel clock chrony-disciplined sub-ms, no steps.
+  container logs. The GPU host clock chrony-disciplined sub-ms, no steps.
   → Hypothesis (a) and (c) dead: the published timeline never goes backward.
   Rubber-banding must be viewer-side (player jitter buffer / live-edge
   behavior) — need to know which player + stream the user sees it in.
@@ -556,9 +556,9 @@ RESOLUTION (A/B-isolated, deployed, live-verified):
   15000 pkts (10fps), 0 neg, 0 dup (its "gaps" = the 100ms-threshold false
   positive). Egress cleanliness confirmed at 25-minute scale.
 - Tools: plans/tmp-pts-scan.sh, tmp-discard-analysis.sh, tmp-session-churn.sh
-  (scp'd to sentinel:/tmp/).
+  (scp'd to gpu-host:/tmp/).
 - Step 3 DONE — user's viewing path exonerated the server completely. User
-  watches all-field in VLC over RTSP from 10.255.0.77. Their session
+  watches all-field in VLC over RTSP from 10.20.0.77. Their session
   (d8a57214, created 21:07:52Z): TCP (no loss possible), ZERO mediamtx
   discards, publisher unbroken since 15:45Z (no swap mid-session), egress
   monotonic. CONCLUSION: the rewind is VLC's live-input clock resync (its
@@ -625,7 +625,7 @@ RESOLUTION (A/B-isolated, deployed, live-verified):
      gaps (max 461→208ms). Killing the extra process helped the WHOLE
      box's delivery, not just all-field.
   2. ops 63b1055 (2s GOP + stale-comment refresh) pushed from a TEMP
-     WORKTREE of origin/master — the shared jackson checkout sits on
+     WORKTREE of origin/master — the shared ops checkout sits on
      branch ask-worker (another thread's work; NOT switched). My config
      edits were transplanted via patch, the shared tree's file restored
      to branch HEAD (safety snapshot stashed first). Deploy green,

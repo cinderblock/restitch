@@ -37,7 +37,7 @@ RUN ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/libcuda.
 # GitHub-hosted runner: ggml has dozens of .cu files, and a bare `-j` means
 # UNLIMITED parallel jobs to make, so nvcc x architectures x files starved the
 # runner agent until GitHub declared it lost (2026-09-18, after 52 minutes).
-# sm_89 is Ada, the RTX 4090 in sentinel; override CUDA_ARCH for another GPU.
+# sm_89 is Ada, the RTX 4090 in the GPU host; override CUDA_ARCH for another GPU.
 ARG CUDA_ARCH=89
 RUN git clone --depth 1 --branch "${WHISPER_REF}" \
         https://github.com/ggml-org/whisper.cpp.git /opt/whisper.cpp && \
@@ -74,7 +74,7 @@ RUN apt-get update -qq && \
     rm -rf /var/lib/apt/lists/*
 
 # ffnvcodec: dlopen-based NVENC/NVDEC headers (no libcuda link needed at
-# build time). n13.x needs driver >= 570; sentinel runs 595.
+# build time). n13.x needs driver >= 570; the GPU host runs 595.
 ARG FFNVCODEC_REF=n13.0.19.0
 RUN git clone --depth 1 --branch "${FFNVCODEC_REF}" \
         https://github.com/FFmpeg/nv-codec-headers.git /opt/nv-codec-headers && \
@@ -151,7 +151,7 @@ RUN apt-get update -qq && \
 # cuda-compat goes because it breaks the GPU when the host driver changes. The
 # Container Toolkit decides at container *create* whether to put the compat
 # libcuda ahead of the host's, and that choice outlives restarts. Created under
-# host driver 595, restitch kept loading compat 620.70 after sentinel moved to
+# host driver 595, restitch kept loading compat 620.70 after the GPU host moved to
 # 620.73. Every cuInit then failed with CUDA_ERROR_SYSTEM_DRIVER_MISMATCH until
 # the container was recreated. The 13.x runtime runs on any >= 580 host driver
 # without it.
@@ -187,7 +187,7 @@ COPY src ./src
 ENV WHISPER_MODELS_DIR=/var/lib/whisper-models
 VOLUME /var/lib/whisper-models
 
-# Config is mounted by the host (ops owns it: servers/sentinel/stacks/restitch
+# Config is mounted by the host (ops owns it: servers/<gpu-host>/stacks/restitch
 # in github.com/cinderblock/ops). Read-only inside the container.
 VOLUME /etc/restitch
 
